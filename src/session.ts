@@ -6,6 +6,8 @@ const NAMESPACE = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
 
 type SessionMap = Record<string, string>;
 
+export type SessionKey = number | string;
+
 export class SessionStore {
   private filePath: string;
   private sessions: SessionMap;
@@ -57,7 +59,7 @@ export class SessionStore {
    * Get or create a session ID for a user.
    * Returns { sessionId, isNew } where isNew indicates first message.
    */
-  getSession(userId: number): { sessionId: string; isNew: boolean } {
+  getSession(userId: number | string): { sessionId: string; isNew: boolean } {
     const key = String(userId);
     const existing = this.sessions[key];
 
@@ -82,14 +84,14 @@ export class SessionStore {
   /**
    * Mark a fresh session as confirmed (no longer new).
    */
-  confirmSession(userId: number): void {
+  confirmSession(userId: number | string): void {
     this.freshSessions.delete(String(userId));
   }
 
   /**
    * Reset session for a user (generates new random UUID).
    */
-  resetSession(userId: number): string {
+  resetSession(userId: number | string): string {
     const key = String(userId);
     const sessionId = uuidv4();
     this.sessions[key] = sessionId;
@@ -102,7 +104,7 @@ export class SessionStore {
    * Mark a session as needing a fresh start (e.g., after resume failure).
    * Replaces the session with a new random UUID.
    */
-  refreshSession(userId: number): string {
+  refreshSession(userId: number | string): string {
     return this.resetSession(userId);
   }
 }

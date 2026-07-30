@@ -11,7 +11,7 @@ export interface RunClaudeOptions {
    * this is the user ID; in group chats it is the (negative) chat ID so the
    * whole group shares one conversation.
    */
-  sessionKey: number;
+  sessionKey: number | string;
   message: string;
   onEvent?: (event: StreamJsonEvent) => void;
 }

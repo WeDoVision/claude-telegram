@@ -6,7 +6,12 @@ import { runClaude } from "./claude.js";
 import { createActivityStatus } from "./activity.js";
 import { sendMessage } from "./sender.js";
 import { killProcessTree, processTracker, setupGracefulShutdown } from "./shutdown.js";
-import { loadModules, type BotModule, type ModuleContext } from "./modules.js";
+import {
+  loadModules,
+  type BotModule,
+  type DispatchOptions,
+  type ModuleContext,
+} from "./modules.js";
 import { addLocalWhitelist } from "./whitelist-store.js";
 
 export interface CreateBotOptions {
@@ -105,8 +110,10 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
   let modules = options.modules ?? [];
   let helpText = buildHelpText(modules);
 
-  // Track which users currently have a running Claude process
-  const busy = new Set<number>();
+  // Track which conversations currently have a running Claude process. Keys are
+  // chat ids for ordinary messages, or a module-supplied string for proactive
+  // runs (see DispatchOptions).
+  const busy = new Set<number | string>();
 
   type RunningJob = {
     child: ChildProcess;
@@ -116,7 +123,19 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
     canceled: boolean;
   };
 
-  const running = new Map<number, RunningJob>();
+  const running = new Map<number | string, RunningJob>();
+
+  /** Find a running job by the status message its stop button is attached to. */
+  function findJobByStatusMessage(
+    chatId: number,
+    messageId: number | undefined
+  ): { key: number | string; job: RunningJob } | undefined {
+    if (messageId === undefined) return undefined;
+    for (const [key, job] of running) {
+      if (job.chatId === chatId && job.statusMessageId === messageId) return { key, job };
+    }
+    return undefined;
+  }
 
   // Non-whitelisted users awaiting owner approval. Dedupes owner pings and
   // remembers who to label the approve/deny card with. Process-local: a restart
@@ -324,7 +343,11 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
     return current;
   }
 
-  async function dispatchToClaude(ctx: Context, message: string): Promise<void> {
+  async function dispatchToClaude(
+    ctx: Context,
+    message: string,
+    options: DispatchOptions = {}
+  ): Promise<void> {
     const chatId = ctx.chat?.id;
 
     if (chatId === undefined) return;
@@ -332,7 +355,13 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
 
     // Conversation key: private chats key by user (chat.id === user.id),
     // group chats key by chat so the whole group shares one session.
-    const convKey = chatId;
+    //
+    // A module may override it. Proactive runs need to: a digest posted into the
+    // owner's chat must not inherit that chat's history (it would drag unrelated
+    // conversation into every summary), and it must not be blocked by — or block —
+    // a message the owner is typing at the same moment.
+    const convKey = options.conversationKey ?? chatId;
+    const sessionKey = options.sessionKey ?? convKey;
 
     // Concurrency guard: one running Claude process per conversation.
     if (busy.has(convKey)) {
@@ -390,7 +419,7 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
       const { promise, child } = runClaude({
         config,
         sessionStore,
-        sessionKey: convKey,
+        sessionKey,
         message: finalMessage,
         onEvent: activity.onEvent,
       });
@@ -554,7 +583,7 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
   // the Claude process (SIGTERM now, SIGKILL after a grace period). Shared by
   // /cancel, /clear, and the inline stop button. Returns whether the status
   // message was successfully edited (so callers can fall back to a reply).
-  async function stopJob(convKey: number, job: RunningJob): Promise<boolean> {
+  async function stopJob(convKey: number | string, job: RunningJob): Promise<boolean> {
     job.canceled = true;
     job.activity.stop();
 
@@ -586,10 +615,23 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
   }
 
   bot.command("cancel", async (ctx) => {
-    const convKey = ctx.chat?.id;
-    if (convKey === undefined) return;
+    const chatId = ctx.chat?.id;
+    if (chatId === undefined) return;
 
-    const job = running.get(convKey);
+    // A proactive run lives under its own key, so fall back to whatever is
+    // running in this chat — /cancel is about "stop what I'm looking at".
+    let convKey: number | string = chatId;
+    let job = running.get(convKey);
+    if (!job) {
+      for (const [key, candidate] of running) {
+        if (candidate.chatId === chatId) {
+          convKey = key;
+          job = candidate;
+          break;
+        }
+      }
+    }
+
     if (!job) {
       await ctx.reply("Нечего останавливать.");
       return;
@@ -609,12 +651,17 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
   // Inline stop button on the live status message — same effect as /cancel,
   // but without typing a command.
   bot.callbackQuery(STOP_CALLBACK, async (ctx) => {
-    const convKey = ctx.chat?.id;
-    const job = convKey !== undefined ? running.get(convKey) : undefined;
-
-    // The button must belong to the current job's status message. A tap on a
-    // stale button (from an older message) must never kill a newer request.
+    const chatId = ctx.chat?.id;
     const btnMessageId = ctx.callbackQuery.message?.message_id;
+
+    // The button must belong to the job's own status message. A tap on a stale
+    // button (from an older message) must never kill a newer request. Matching by
+    // status message also finds proactive jobs, which are keyed by the module
+    // rather than by chat id.
+    const byStatus = chatId !== undefined ? findJobByStatusMessage(chatId, btnMessageId) : undefined;
+    const convKey: number | string | undefined = byStatus?.key ?? chatId;
+    const job = byStatus?.job ?? (chatId !== undefined ? running.get(chatId) : undefined);
+
     if (
       convKey === undefined ||
       !job ||
