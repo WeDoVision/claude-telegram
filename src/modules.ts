@@ -5,7 +5,27 @@ import type { Bot, Context } from "grammy";
 import type { SessionStore } from "./session.js";
 import type { BotConfig, ClaudeResult, ModuleConfig } from "./types.js";
 
-export type DispatchToClaude = (ctx: Context, message: string) => Promise<void>;
+export interface DispatchOptions {
+  /**
+   * Session to continue instead of the chat's own one. Use it for work the user
+   * did not ask for in that chat — a scheduled digest, a watcher's findings —
+   * so the summary is not spliced into the middle of a manual conversation.
+   */
+  sessionKey?: number | string;
+
+  /**
+   * Concurrency slot. Defaults to the chat id, meaning one Claude at a time per
+   * chat. A proactive run should pass its own key so it neither waits for the
+   * message the user is typing nor makes them wait for it.
+   */
+  conversationKey?: number | string;
+}
+
+export type DispatchToClaude = (
+  ctx: Context,
+  message: string,
+  options?: DispatchOptions
+) => Promise<void>;
 
 export interface ModuleContext {
   bot: Bot;
