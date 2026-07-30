@@ -276,7 +276,20 @@ export function runClaude(options: RunClaudeOptions): {
       }
 
       if (code !== 0) {
-        const errorText = stderr.slice(-300) || `Process exited with code ${code}`;
+        // A failed run leaves no trace in the service journal otherwise: the CLI's
+        // stderr goes to the user, and an exit with an empty stderr (an API error
+        // surfaced on stdout, a killed process) told nobody anything at all.
+        console.error(
+          `[claude-telegram] run failed: exit ${code}, ${durationMs}ms, session ${
+            detectedSessionId || sessionId
+          }${stderr.trim() ? `, stderr: ${stderr.trim().slice(-500)}` : ", stderr empty"}`
+        );
+
+        // "Process exited with code 1" is not something a user can act on. Say what
+        // is known and what to try; the details are in the journal.
+        const errorText =
+          stderr.slice(-300) ||
+          `Claude завершился с ошибкой (код ${code}) и ничего не объяснил — обычно это сбой на стороне API. Отправь сообщение ещё раз; если повторится, начни заново через /clear.`;
         resolve({
           success: false,
           output: "",
