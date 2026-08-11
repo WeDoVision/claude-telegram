@@ -1,3 +1,44 @@
+/**
+ * Recognise "the subscription quota is spent" among run failures.
+ *
+ * Claude Code reports it in several shapes depending on where the limit was hit:
+ * a plain "usage limit reached", the 5-hour session limit, a credit limit, or a
+ * machine-readable "…|<epoch>" carrying the reset moment. Everything else stays
+ * a generic failure — telling the user to wait when the API is simply down is
+ * worse than saying nothing.
+ */
+export function describeQuotaLimit(text: string): string | null {
+  if (!text) return null;
+  const hit =
+    /usage limit reached/i.test(text) ||
+    /usage credit limit reached/i.test(text) ||
+    /5-?hour limit/i.test(text) ||
+    /limit resets/i.test(text);
+  if (!hit) return null;
+
+  const base = "Упёрся в лимит подписки Claude — это не поломка, просто квота на исходе.";
+
+  const epochMatch = text.match(/limit reached\|(\d{10,13})/i);
+  if (epochMatch) {
+    const raw = Number(epochMatch[1]);
+    const resetMs = raw > 1e12 ? raw : raw * 1000;
+    const minutes = Math.round((resetMs - Date.now()) / 60_000);
+    if (minutes > 0) {
+      const h = Math.floor(minutes / 60);
+      const m = minutes % 60;
+      const left = h > 0 ? `${h} ч ${m} мин` : `${m} мин`;
+      return `${base} Отпустит примерно через ${left} — напиши тогда.`;
+    }
+    return `${base} Должно было уже отпустить — попробуй ещё раз.`;
+  }
+
+  const resetsMatch = text.match(/limit resets\s+([^\n.]{1,30})/i);
+  if (resetsMatch) {
+    return `${base} Сбросится ${resetsMatch[1].trim()}.`;
+  }
+
+  return `${base} Лимит окна восстанавливается сам — напиши попозже.`;
+}
 import { spawn, type ChildProcess } from "node:child_process";
 import type { BotConfig, ClaudeResult, StreamJsonEvent } from "./types.js";
 import type { SessionStore } from "./session.js";
@@ -287,6 +328,22 @@ export function runClaude(options: RunClaudeOptions): {
 
         // "Process exited with code 1" is not something a user can act on. Say what
         // is known and what to try; the details are in the journal.
+        const quota = describeQuotaLimit(
+          [stderr, partialOutput, stdoutBuffer].filter(Boolean).join("\n")
+        );
+        if (quota) {
+          resolve({
+            success: false,
+            output: "",
+            error: quota,
+            quotaExceeded: true,
+            sessionId: detectedSessionId || sessionId,
+            durationMs,
+            partialOutput,
+          });
+          return;
+        }
+
         const errorText =
           stderr.slice(-300) ||
           `Claude завершился с ошибкой (код ${code}) и ничего не объяснил — обычно это сбой на стороне API. Отправь сообщение ещё раз; если повторится, начни заново через /clear.`;
