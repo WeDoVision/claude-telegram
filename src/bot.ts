@@ -5,6 +5,7 @@ import { SessionStore } from "./session.js";
 import { runClaude } from "./claude.js";
 import { createActivityStatus } from "./activity.js";
 import { sendMessage } from "./sender.js";
+import { isCodexModel, runCodex } from "./codex.js";
 import { killProcessTree, processTracker, setupGracefulShutdown } from "./shutdown.js";
 import {
   loadModules,
@@ -416,13 +417,22 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
 
     let job: RunningJob | undefined;
     try {
-      const { promise, child } = runClaude({
-        config,
-        sessionStore,
-        sessionKey,
-        message: finalMessage,
-        onEvent: activity.onEvent,
-      });
+      // Which runner: a `codex:` model means the owner switched provider by
+      // hand (usually because the Claude window is spent). Codex keeps no shared
+      // session with Claude, so it always starts fresh — see codex.ts.
+      const { promise, child } = isCodexModel(config.model)
+        ? runCodex({
+            config,
+            message: finalMessage,
+            onEvent: activity.onEvent,
+          })
+        : runClaude({
+            config,
+            sessionStore,
+            sessionKey,
+            message: finalMessage,
+            onEvent: activity.onEvent,
+          });
 
       job = {
         child,

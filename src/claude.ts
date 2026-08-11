@@ -16,7 +16,9 @@ export function describeQuotaLimit(text: string): string | null {
     /limit resets/i.test(text);
   if (!hit) return null;
 
-  const base = "Упёрся в лимит подписки Claude — это не поломка, просто квота на исходе.";
+  const base =
+    "Упёрся в лимит подписки Claude — это не поломка, просто квота на исходе." +
+    " Есть второй раннер — переключи модель через /model, и я отвечу через него.";
 
   const epochMatch = text.match(/limit reached\|(\d{10,13})/i);
   if (epochMatch) {
