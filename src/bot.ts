@@ -469,7 +469,10 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
 
       const finalResult = await runAfterClaudeHooks(ctx, result);
 
-      if (finalResult.success && finalResult.output) {
+      if (finalResult.suppressed) {
+        // A module already handled delivery (e.g. answered with a reaction).
+        // Saying anything here would be noise.
+      } else if (finalResult.success && finalResult.output) {
         const parts: string[] = [];
         const secs = Math.round(finalResult.durationMs / 1000);
         if (secs > 0) parts.push(`${secs}s`);

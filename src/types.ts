@@ -94,6 +94,13 @@ export interface ClaudeResult {
    * written yet.
    */
   partialOutput?: string;
+  /**
+   * Set by an `afterClaude` module when the answer has already been delivered
+   * (or deliberately withheld) by the module itself. The bot then sends nothing
+   * — no message, no "empty response" notice. Used by personalities that answer
+   * with a reaction instead of text.
+   */
+  suppressed?: boolean;
 }
 
 export interface ClaudeProcess {

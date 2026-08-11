@@ -71,6 +71,8 @@ export interface BotModule {
    * Use it for:
    * - "memory" persistence
    * - output post-processing / redaction
+   * - delivering the answer itself (send it, then return `suppressed: true`
+   *   so the bot stays quiet — e.g. answering with a reaction only)
    */
   afterClaude?: AfterClaudeHook;
 
