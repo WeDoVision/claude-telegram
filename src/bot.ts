@@ -483,6 +483,10 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
         await sendMessage(ctx, finalResult.output, { footer });
       } else if (finalResult.success && !finalResult.output) {
         await ctx.reply("Claude returned an empty response. Try rephrasing, or /clear to start fresh.");
+      } else if (finalResult.quotaExceeded && finalResult.error) {
+        // Not a breakage: the subscription window is spent. Say it plainly —
+        // "something went wrong" sends the user debugging a healthy bot.
+        await ctx.reply(finalResult.error);
       } else {
         const safeError = finalResult.error
           ? sanitizeErrorForUser(finalResult.error, config.workspace, 400)

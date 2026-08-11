@@ -101,6 +101,12 @@ export interface ClaudeResult {
    * with a reaction instead of text.
    */
   suppressed?: boolean;
+  /**
+   * The run failed because the Claude subscription quota is exhausted, not
+   * because anything is broken. The bot says so plainly instead of "something
+   * went wrong": a silent bot looks dead, and the user can't tell the two apart.
+   */
+  quotaExceeded?: boolean;
 }
 
 export interface ClaudeProcess {
