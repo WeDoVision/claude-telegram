@@ -1,0 +1,7 @@
+// Build config: the same compiler settings, minus the tests.
+// `tsconfig.json` still includes them so `npm run typecheck` (and editors) check
+// test files too — they just have no business in the published `dist`.
+{
+  "extends": "./tsconfig.json",
+  "exclude": ["src/**/*.test.ts"]
+}

@@ -5,7 +5,7 @@ import { SessionStore } from "./session.js";
 import { runClaude } from "./claude.js";
 import { createActivityStatus } from "./activity.js";
 import { sendMessage } from "./sender.js";
-import { isCodexModel, runCodex } from "./codex.js";
+import { codexSessionKey, isCodexModel, runCodex } from "./codex.js";
 import { killProcessTree, processTracker, setupGracefulShutdown } from "./shutdown.js";
 import {
   loadModules,
@@ -418,11 +418,13 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
     let job: RunningJob | undefined;
     try {
       // Which runner: a `codex:` model means the owner switched provider by
-      // hand (usually because the Claude window is spent). Codex keeps no shared
-      // session with Claude, so it always starts fresh — see codex.ts.
+      // hand (usually because the Claude window is spent). Both runners keep a
+      // conversation, each under its own id for this chat — see codex.ts.
       const { promise, child } = isCodexModel(config.model)
         ? runCodex({
             config,
+            sessionStore,
+            sessionKey,
             message: finalMessage,
             onEvent: activity.onEvent,
           })
@@ -707,6 +709,9 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
     }
 
     sessionStore.resetSession(convKey);
+    // Both runners hold a conversation for this chat, and the owner means "start
+    // over", not "start over on whichever provider is selected right now".
+    sessionStore.forget(codexSessionKey(convKey));
     await ctx.reply("Conversation cleared. Claude won't remember previous messages.");
   });
 
