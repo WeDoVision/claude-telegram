@@ -268,7 +268,7 @@ npx claude-telegram whoami                   # get your Telegram user ID
 |---------|-------------|
 | `/start` | Welcome message |
 | `/cancel` | Stop current request |
-| `/clear` | Reset conversation (new session) |
+| `/clear` | Reset conversation (new session; clears both runners) |
 | `/help` | Show available commands |
 
 ## How It Works
@@ -281,6 +281,47 @@ npx claude-telegram whoami                   # get your Telegram user ID
 - One message at a time per conversation (concurrent messages get "Still working..." reply)
 - Live activity status shows what Claude is doing (reading, editing, searching, etc.)
 - Messages are split at 3800 chars and formatted as Telegram MarkdownV2
+
+## Second runner: Codex
+
+A subscription has a rolling window, and when it is spent the bot goes mute for
+hours. If the owner also holds a ChatGPT subscription, a `codex:`-prefixed model
+routes the run through the OpenAI Codex CLI instead — the owner's own account and
+its own official client. Nothing switches automatically: an unnoticed provider
+swap would silently change how the bot thinks.
+
+```yaml
+model: codex:gpt-5.6-terra   # or just `codex:` for whatever Codex defaults to
+```
+
+The same value can be set at runtime by a module (see the `/model` picker
+pattern in Modules). What carries over:
+
+| | Claude runner | Codex runner |
+|---|---|---|
+| Conversation | `--resume <id>`, id chosen by us | `exec resume <id>`, id minted by Codex and remembered per chat |
+| `/clear` | resets the session | forgets the thread too — one command clears both |
+| Reasoning effort | `--effort <level>` | `-c model_reasoning_effort="<level>"`, same level names |
+| Sandbox radius | `--permission-mode` | bypass flag, or `workspace-write` plus the configured writable roots |
+| Instructions | `CLAUDE.md` | `AGENTS.md` — symlink it to `CLAUDE.md` so there is one file |
+| MCP servers | `mcp_config:` (JSON) | `$CODEX_HOME/config.toml` (TOML) |
+
+The two runners keep **separate histories**: a Codex thread cannot continue a
+Claude session. Switching provider mid-conversation continues that provider's own
+thread, so the personality's truth belongs in files and external tools, not in
+chat history.
+
+Prerequisites on the host:
+
+```bash
+npm i -g @openai/codex                       # tested against codex-cli 0.147.0
+CODEX_HOME=<workspace>/.codex codex login --device-auth
+```
+
+`CODEX_HOME` defaults to `<workspace>/.codex`, which keeps one personality's
+tools and login out of every other personality's reach. Note that Codex accepts
+only **stdio** and **streamable HTTP** MCP servers — an SSE-only server needs a
+stdio bridge in front of it.
 
 ## Programmatic API
 

@@ -107,4 +107,34 @@ export class SessionStore {
   refreshSession(userId: number | string): string {
     return this.resetSession(userId);
   }
+
+  // --- Ids we did not choose ---------------------------------------------
+  //
+  // The Claude runner picks the session id up front and tells the CLI to use it.
+  // Codex works the other way round: it mints its own thread id and only reports
+  // it once the run has started, so the store has to *remember* an id instead of
+  // deriving one. These three keep such ids in the same file under a namespaced
+  // key (see codexSessionKey), which is why they never mint anything: an absent
+  // entry means "no conversation yet", and that distinction is the whole point.
+
+  /** Read a stored id without creating one. */
+  peek(key: SessionKey): string | undefined {
+    return this.sessions[String(key)];
+  }
+
+  /** Store an id issued by the runner itself. */
+  remember(key: SessionKey, id: string): void {
+    const k = String(key);
+    if (this.sessions[k] === id) return;
+    this.sessions[k] = id;
+    this.save();
+  }
+
+  /** Drop a stored id — the next run starts a fresh conversation. */
+  forget(key: SessionKey): void {
+    const k = String(key);
+    if (!(k in this.sessions)) return;
+    delete this.sessions[k];
+    this.save();
+  }
 }

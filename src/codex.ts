@@ -8,15 +8,19 @@
  * subscription token into a foreign client).
  *
  * Switching is manual and explicit: a model id prefixed with `codex:` selects
- * this runner (see `resolveRunner`). Nothing falls over automatically — an
+ * this runner (see `isCodexModel`). Nothing falls over automatically — an
  * unnoticed provider swap would silently change how the bot thinks.
  *
- * Deliberately NOT ported from the Claude runner:
- * - session continuity. `codex exec resume` exists, but the two runners keep
- *   separate histories and mixing them mid-conversation reads as amnesia either
- *   way. Every Codex run starts fresh; the personalities that need continuity
- *   keep their truth in files and external tools, not in chat history.
- * - `--effort`. Codex has no equivalent.
+ * Feature parity with the Claude runner:
+ * - conversation memory. Codex mints its own thread id and reports it in the
+ *   first event, so the id is remembered per conversation and replayed with
+ *   `codex exec resume <id>`. `/clear` forgets it, exactly like the Claude side.
+ *   The two runners keep separate histories: a Codex thread cannot continue a
+ *   Claude session, so switching provider starts that provider's own thread.
+ * - reasoning effort. Codex has no `--effort` flag; the same knob is the
+ *   `model_reasoning_effort` config value, passed with `-c`.
+ * - sandbox radius. `bypassPermissions` maps to Codex's bypass flag; otherwise
+ *   the workspace-write sandbox plus the configured extra writable roots.
  *
  * Instructions come from `AGENTS.md` in the workspace (Codex's convention);
  * symlink it to `CLAUDE.md` so there is one file to maintain, not two.
@@ -30,12 +34,20 @@ import { tmpdir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 
 import { killProcessTree } from "./shutdown.js";
+import type { SessionKey, SessionStore } from "./session.js";
 import type { BotConfig, ClaudeResult, StreamJsonEvent } from "./types.js";
 
 const CODEX_PREFIX = "codex:";
 
 export interface RunCodexOptions {
   config: BotConfig;
+  sessionStore: SessionStore;
+  /**
+   * Conversation identity, the same value the Claude runner keys its session by.
+   * Namespaced before it reaches the store so the two runners cannot overwrite
+   * each other's id for one chat.
+   */
+  sessionKey: SessionKey;
   /** Model id as chosen by the user, with or without the `codex:` prefix. */
   model?: string;
   message: string;
@@ -54,30 +66,127 @@ export function stripCodexPrefix(model?: string): string | undefined {
   return rest || undefined;
 }
 
-function buildArgs(config: BotConfig, model: string | undefined, lastMessagePath: string): string[] {
-  const args = ["exec", "--json", "--skip-git-repo-check"];
+/**
+ * Store key for a conversation's Codex thread. Namespaced so that one chat can
+ * hold a Claude session and a Codex thread side by side — switching provider
+ * back and forth must not destroy either history.
+ */
+export function codexSessionKey(sessionKey: SessionKey): string {
+  return `${CODEX_PREFIX}${sessionKey}`;
+}
 
-  // Working root: same folder the Claude runner uses, so both read the same
-  // instructions, memory and data.
-  args.push("-C", config.workspace);
+export function buildArgs(
+  config: BotConfig,
+  model: string | undefined,
+  lastMessagePath: string,
+  resumeId?: string
+): string[] {
+  const args = resumeId ? ["exec", "resume", resumeId] : ["exec"];
+  args.push("--json", "--skip-git-repo-check");
+
+  // `-C` exists only on a fresh `exec`. On `resume` the working root comes from
+  // the process cwd, which is this same workspace either way.
+  if (!resumeId) args.push("-C", config.workspace);
+
   args.push("-o", lastMessagePath);
 
   if (model) args.push("-m", model);
 
-  // Headless has nobody to approve anything. `bypassPermissions` on the Claude
-  // side means exactly this, so mirror it rather than inventing a middle ground.
-  if (config.permissionMode === "bypassPermissions") {
-    args.push("--dangerously-bypass-approvals-and-sandbox");
-  } else {
-    args.push("-s", "workspace-write");
+  // Codex has no `--effort`. The equivalent is a config value, and `-c` is
+  // accepted by both `exec` and `exec resume`. The value is parsed as TOML,
+  // hence the quotes. Codex's effort names cover ours one for one, so the
+  // owner's choice in /effort carries over unchanged.
+  if (config.effort) {
+    args.push("-c", `model_reasoning_effort="${config.effort}"`);
   }
 
-  for (const dir of config.addDirs ?? []) args.push("--add-dir", dir);
+  if (config.permissionMode === "bypassPermissions") {
+    // Headless has nobody to approve anything. `bypassPermissions` on the Claude
+    // side means exactly this, so mirror it rather than inventing a middle ground.
+    args.push("--dangerously-bypass-approvals-and-sandbox");
+  } else if (resumeId) {
+    // `resume` accepts neither `-s` nor `--add-dir`, so the same radius has to
+    // arrive as config overrides. Without this a resumed turn would silently be
+    // less capable than the first one.
+    args.push("-c", 'sandbox_mode="workspace-write"');
+    const roots = config.addDirs ?? [];
+    if (roots.length > 0) {
+      args.push("-c", `sandbox_workspace_write.writable_roots=${JSON.stringify(roots)}`);
+    }
+  } else {
+    args.push("-s", "workspace-write");
+    for (const dir of config.addDirs ?? []) args.push("--add-dir", dir);
+  }
 
   // Prompt over stdin: a chat message can be long and contain anything, and
   // argv is the wrong place for both.
   args.push("-");
   return args;
+}
+
+const UUIDISH = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ID_KEY = /^(thread|session|conversation)_?id$/i;
+
+/**
+ * Find the id of the thread this run belongs to, so the next message can resume it.
+ *
+ * Codex 0.147 opens the stream with `{"type":"thread.started","thread_id":…}`,
+ * but that name has already changed once (sessions became threads) and the event
+ * schema is not part of Codex's contract. So match by shape, not by event name:
+ * any id-looking key holding a UUID, at any depth.
+ */
+export function extractThreadId(raw: unknown): string | undefined {
+  const seen = new Set<object>();
+  const walk = (node: unknown): string | undefined => {
+    if (!node || typeof node !== "object" || seen.has(node as object)) return undefined;
+    seen.add(node as object);
+    const entries = Object.entries(node as Record<string, unknown>);
+    for (const [key, value] of entries) {
+      if (typeof value === "string" && ID_KEY.test(key) && UUIDISH.test(value)) return value;
+    }
+    for (const [, value] of entries) {
+      const hit = walk(value);
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+  return walk(raw);
+}
+
+/** Codex also prints a human header with the id — the fallback if events change. */
+const SESSION_LINE = /session id:\s*([0-9a-f-]{36})/i;
+
+/**
+ * Turn a Codex failure into something the owner can act on.
+ *
+ * Two cases are worth naming: nobody logged this host in (a one-off fix), and
+ * the OpenAI quota is spent (wait, or switch the runner back). Everything else
+ * stays a generic failure — guessing is worse than saying nothing.
+ */
+export function describeCodexFailure(text: string): string | null {
+  if (!text) return null;
+  if (/401 unauthorized|missing bearer|not logged in|please log in|codex login|unauthenticated/i.test(text)) {
+    return (
+      "Codex на этом хосте не авторизован — прогон даже не дошёл до модели." +
+      " Нужен один раз `codex login --device-auth` под тем же юзером, от которого крутится бот." +
+      " Пока этого нет, работает только Claude — верни модель через /model."
+    );
+  }
+  if (/usage limit|rate limit|quota|insufficient_quota|429|too many requests/i.test(text)) {
+    return (
+      "Упёрся в лимит Codex — это не поломка, просто квота на исходе." +
+      " Переключи модель обратно на Claude через /model."
+    );
+  }
+  return null;
+}
+
+/** Did the run fail because the thread we tried to resume is gone? */
+export function isResumeFailure(text: string): boolean {
+  if (!text) return false;
+  return /no (such )?session|session not found|thread not found|unknown (session|thread)|failed to (load|resume|find)/i.test(
+    text
+  );
 }
 
 /**
@@ -88,7 +197,7 @@ function buildArgs(config: BotConfig, model: string | undefined, lastMessagePath
  * everything else. The authoritative answer is the file written by `-o`; this is
  * for the live status and for the fallback when that file is missing.
  */
-function readEvent(raw: unknown): { text?: string; tool?: string } {
+function readEvent(raw: unknown): { text?: string; tool?: string; error?: string } {
   if (!raw || typeof raw !== "object") return {};
   const e = raw as Record<string, any>;
   const type = String(e.type ?? e.msg?.type ?? "");
@@ -100,6 +209,10 @@ function readEvent(raw: unknown): { text?: string; tool?: string } {
     (typeof e.msg?.message === "string" && e.msg.message) ||
     (typeof e.msg?.text === "string" && e.msg.text) ||
     undefined;
+
+  // Errors arrive as ordinary events and the process may still exit 0 after
+  // retrying, so keep them aside instead of mixing them into the answer.
+  if (/^error/i.test(type)) return { error: text ?? type };
 
   if (/command|exec|tool|mcp|patch|apply/i.test(type)) {
     const tool =
@@ -126,13 +239,16 @@ export function runCodex(options: RunCodexOptions): {
   promise: Promise<ClaudeResult>;
   child: ChildProcess;
 } {
-  const { config, message, onEvent } = options;
+  const { config, sessionStore, sessionKey, message, onEvent } = options;
   const model = stripCodexPrefix(options.model ?? config.model);
+
+  const storeKey = codexSessionKey(sessionKey);
+  const resumeId = sessionStore.peek(storeKey);
 
   const tmp = mkdtempSync(join(tmpdir(), "codex-run-"));
   const lastMessagePath = join(tmp, "last-message.txt");
 
-  const child = spawn("codex", buildArgs(config, model, lastMessagePath), {
+  const child = spawn("codex", buildArgs(config, model, lastMessagePath, resumeId), {
     cwd: config.workspace,
     env: {
       ...process.env,
@@ -151,9 +267,23 @@ export function runCodex(options: RunCodexOptions): {
   const promise = new Promise<ClaudeResult>((resolve) => {
     const startTime = Date.now();
     const texts: string[] = [];
+    const errors: string[] = [];
     let stderr = "";
     let stdoutBuffer = "";
     let killed = false;
+    let threadId: string | undefined;
+
+    /**
+     * Remember the thread as soon as Codex names it, not on a clean exit: a run
+     * killed by the stop button, /cancel or the timeout has already produced a
+     * thread on disk, and forgetting it would silently start the next message
+     * from scratch — the exact amnesia this runner is supposed to have lost.
+     */
+    const rememberThread = (id: string | undefined) => {
+      if (!id || id === threadId) return;
+      threadId = id;
+      sessionStore.remember(storeKey, id);
+    };
 
     const timer = setTimeout(() => {
       killed = true;
@@ -175,9 +305,15 @@ export function runCodex(options: RunCodexOptions): {
         try {
           parsed = JSON.parse(trimmed);
         } catch {
-          continue; // not an event line — Codex also prints plain progress
+          // Not an event line — Codex also prints plain progress, including the
+          // header that carries the session id.
+          const match = trimmed.match(SESSION_LINE);
+          if (match) rememberThread(match[1]);
+          continue;
         }
-        const { text, tool } = readEvent(parsed);
+        rememberThread(extractThreadId(parsed));
+        const { text, tool, error } = readEvent(parsed);
+        if (error) errors.push(error);
         if (text) {
           texts.push(text);
           onEvent?.({ type: "assistant", message: { content: [{ type: "text", text }] } });
@@ -207,12 +343,14 @@ export function runCodex(options: RunCodexOptions): {
 
     child.on("close", (code) => {
       const durationMs = Date.now() - startTime;
+      const sessionId = threadId ?? resumeId;
 
       if (killed) {
         finish({
           success: false,
           output: "",
           error: `Codex не уложился в ${Math.floor(config.timeout / 60)} мин.`,
+          sessionId,
           durationMs,
           partialOutput: texts.join("\n"),
         });
@@ -230,23 +368,46 @@ export function runCodex(options: RunCodexOptions): {
       if (!output) output = texts.join("\n").trim();
 
       if (code !== 0) {
+        const diagnostics = [stderr, errors.join("\n")].filter(Boolean).join("\n");
         console.error(
           `[claude-telegram] codex run failed: exit ${code}, ${durationMs}ms` +
-            (stderr.trim() ? `, stderr: ${stderr.trim().slice(-500)}` : ", stderr empty")
+            (resumeId ? `, resumed ${resumeId}` : ", fresh thread") +
+            (diagnostics.trim() ? `, stderr: ${diagnostics.trim().slice(-500)}` : ", stderr empty")
         );
+
+        // A thread that cannot be resumed must be dropped, or every following
+        // message would fail the same way forever.
+        if (resumeId && isResumeFailure(diagnostics)) {
+          sessionStore.forget(storeKey);
+          finish({
+            success: false,
+            output: "",
+            error:
+              "Прошлый разговор с Codex не восстановился — начну заново. Отправь сообщение ещё раз.",
+            sessionId,
+            durationMs,
+            partialOutput: output,
+          });
+          return;
+        }
+
+        const named = describeCodexFailure(diagnostics || output);
         finish({
           success: false,
           output: "",
           error:
-            stderr.trim().slice(-300) ||
+            named ||
+            diagnostics.trim().slice(-300) ||
             `Codex завершился с ошибкой (код ${code}). Проверь, что он авторизован: codex login --device-auth.`,
+          quotaExceeded: named ? /лимит Codex/.test(named) : undefined,
+          sessionId,
           durationMs,
           partialOutput: output,
         });
         return;
       }
 
-      finish({ success: true, output, durationMs });
+      finish({ success: true, output, sessionId, durationMs });
     });
 
     child.on("error", (err) => {

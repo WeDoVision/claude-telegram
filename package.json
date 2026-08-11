@@ -15,9 +15,10 @@
     "claude-telegram": "./dist/bin/cli.js"
   },
   "scripts": {
-    "build": "tsc && node scripts/mark-bin-executable.mjs",
+    "build": "tsc --project tsconfig.build.json && node scripts/mark-bin-executable.mjs",
     "dev": "tsx watch src/index.ts",
     "start": "node dist/bin/cli.js start",
+    "test": "tsx --test src/*.test.ts",
     "typecheck": "tsc --noEmit",
     "prepare": "npm run build"
   },
