@@ -157,6 +157,20 @@ export function extractThreadId(raw: unknown): string | undefined {
 const SESSION_LINE = /session id:\s*([0-9a-f-]{36})/i;
 
 /**
+ * Carry `system_prompt` into a Codex run.
+ *
+ * Claude takes it as `--append-system-prompt` on every call; Codex has no
+ * equivalent, and its own instruction file (`AGENTS.md`) is a different thing —
+ * shared, committed, and not what the owner put in the yaml. Dropping the line
+ * silently would make the same personality behave differently per runner, so it
+ * rides at the top of the prompt instead, fenced off from the owner's message.
+ */
+export function composePrompt(systemPrompt: string | undefined, message: string): string {
+  if (!systemPrompt?.trim()) return message;
+  return `${systemPrompt.trim()}\n\n---\n\n${message}`;
+}
+
+/**
  * Turn a Codex failure into something the owner can act on.
  *
  * Two cases are worth naming: nobody logged this host in (a one-off fix), and
@@ -262,7 +276,7 @@ export function runCodex(options: RunCodexOptions): {
     detached: true,
   });
 
-  child.stdin?.end(message);
+  child.stdin?.end(composePrompt(config.systemPrompt, message));
 
   const promise = new Promise<ClaudeResult>((resolve) => {
     const startTime = Date.now();

@@ -10,6 +10,7 @@ import { test } from "node:test";
 import {
   buildArgs,
   codexSessionKey,
+  composePrompt,
   describeCodexFailure,
   extractThreadId,
   isCodexModel,
@@ -89,6 +90,16 @@ test("without bypass, extra writable roots survive both a fresh run and a resume
   assert.ok(!resumed.includes("--add-dir"), "resume has no --add-dir");
   assert.ok(resumed.includes('sandbox_mode="workspace-write"'));
   assert.ok(resumed.includes('sandbox_workspace_write.writable_roots=["/opt/coach-data"]'));
+});
+
+test("system_prompt rides in the prompt, since Codex has no flag for it", () => {
+  assert.equal(
+    composePrompt("Reply in Russian.", "как дела"),
+    "Reply in Russian.\n\n---\n\nкак дела"
+  );
+  // Nothing configured — the message must arrive untouched.
+  assert.equal(composePrompt(undefined, "как дела"), "как дела");
+  assert.equal(composePrompt("   ", "как дела"), "как дела");
 });
 
 test("thread id is found by shape, whatever the event is called", () => {

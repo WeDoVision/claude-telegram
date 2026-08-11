@@ -306,6 +306,17 @@ pattern in Modules). What carries over:
 | Instructions | `CLAUDE.md` | `AGENTS.md` — symlink it to `CLAUDE.md` so there is one file |
 | MCP servers | `mcp_config:` (JSON) | `$CODEX_HOME/config.toml` (TOML) |
 
+`system_prompt` has no Codex flag, so it rides at the top of the prompt instead —
+otherwise the same personality would behave differently depending on the runner.
+
+**Not carried over.** These are Claude-specific and a Codex run ignores them:
+`tools` / `allowed_tools` / `disallowed_tools`, `disable_slash_commands`,
+`setting_sources`, `strict_mcp_config`, `claude_path`. Two consequences worth
+knowing before switching a personality over: a radius narrowed by
+`disallowed_tools` is **wider** under Codex (narrow it per server in
+`config.toml`, which has `enabled_tools` / `disabled_tools`), and the answer
+footer carries no price, because Codex reports no per-run cost.
+
 The two runners keep **separate histories**: a Codex thread cannot continue a
 Claude session. Switching provider mid-conversation continues that provider's own
 thread, so the personality's truth belongs in files and external tools, not in
