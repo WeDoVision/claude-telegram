@@ -106,6 +106,13 @@ interface ActivityStatusOptions {
    * every update — otherwise a "stop" button would vanish on the first tick.
    */
   replyMarkup?: InlineKeyboard;
+  /**
+   * Client mode: show that work is happening, not what the work is. Tool lines
+   * ("🔧 Команда git push origin main", "📖 Читаю index.html") name files,
+   * commands and internal paths — detail a non-technical client did not ask for
+   * and cannot act on. Only the phase label and the timer survive.
+   */
+  quiet?: boolean;
 }
 
 /**
@@ -115,7 +122,7 @@ interface ActivityStatusOptions {
  * of being overwritten, so the finished message shows everything Claude did.
  */
 export function createActivityStatus(options: ActivityStatusOptions) {
-  const { api, chatId, messageId, replyMarkup } = options;
+  const { api, chatId, messageId, replyMarkup, quiet } = options;
   const startTime = Date.now();
 
   // Distinct tool-call lines in order. Transient phases (think/answer) are not
@@ -193,6 +200,8 @@ export function createActivityStatus(options: ActivityStatusOptions) {
     if (stopped) return;
     const act = detectActivity(event);
     if (!act) return;
+    // Quiet mode keeps the phase ("думаю" / "отвечаю") and drops every tool line.
+    if (quiet && act.isTool) return;
     currentLabel = act.label;
     // Record tool calls (deduping only consecutive repeats of the same line).
     if (act.isTool && history[history.length - 1] !== act.label) {

@@ -38,6 +38,17 @@ export interface BotConfig {
   addDirs?: string[];
   modules?: ModuleConfig[];
 
+  // Client mode: the person on the other end paid for a result, not for a look
+  // inside the machine. Strips everything that only makes sense to an operator —
+  // the cost/duration/model footer, the running list of tool calls in the status
+  // message, and raw error text — and replaces the built-in English replies with
+  // neutral ones. Off by default: an owner's own bot wants the detail.
+  clientMode?: boolean;
+  // Replaces the built-in /start and /help text. The default text explains
+  // Claude Code and its commands, which is noise for a client who was handed a
+  // bot that edits their site.
+  greeting?: string;
+
   // Security / capability controls (forwarded to Claude Code CLI).
   tools?: string[];
   allowedTools?: string[];
@@ -71,6 +82,8 @@ export interface RawConfig {
   add_dirs?: string[];
   modules?: ModuleConfig[];
   session_namespace?: string;
+  client_mode?: boolean;
+  greeting?: string;
 
   tools?: string | string[];
   allowed_tools?: string[];

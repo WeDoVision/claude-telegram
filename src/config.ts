@@ -27,6 +27,8 @@ const configSchema = z.object({
   model: z.string().optional(),
   effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
   system_prompt: z.string().optional(),
+  client_mode: z.boolean().default(false),
+  greeting: z.string().optional(),
   add_dirs: z.array(z.string()).optional(),
   tools: z.union([z.string(), z.array(z.string())]).optional(),
   allowed_tools: z.array(z.string()).optional(),
@@ -126,6 +128,8 @@ export function loadConfig(configPath?: string): BotConfig {
     model: validated.model,
     effort: validated.effort,
     systemPrompt: validated.system_prompt,
+    clientMode: validated.client_mode,
+    greeting: validated.greeting,
     addDirs: validated.add_dirs?.map((d) => resolve(d)),
     modules: validated.modules,
     tools:
