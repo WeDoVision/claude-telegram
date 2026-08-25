@@ -81,6 +81,27 @@ function sanitizeErrorForUser(text: string, workspace: string, maxLen: number): 
   return out.slice(0, maxLen);
 }
 
+/**
+ * What a bot in client mode says when the machinery would otherwise show
+ * through. The stock replies name Claude, sessions, commands and exit codes —
+ * an operator reads that as diagnostics, a client reads it as "something is
+ * broken with the thing I paid for". The detail is not lost, it goes to the
+ * journal instead of the chat.
+ */
+const CLIENT_TEXT = {
+  greeting:
+    "Привет! Напиши, что поменять на сайте — я внесу правку и пришлю ссылку.",
+  busy: "Ещё занят прошлой правкой — отвечу, как закончу.",
+  thinking: "💭 Думаю  ⏱ 0:00",
+  empty: "Не справился с этим сообщением. Попробуй сказать иначе.",
+  failed:
+    "Не получилось. Попробуй ещё раз через пару минут — если повторится, напиши владельцу.",
+  cleared: "Начинаю с чистого листа — прошлую переписку не помню.",
+  denied: "Доступ к этому боту выдаёт владелец — напиши ему.",
+  requested: "Заявка на доступ отправлена владельцу — подожди подтверждения.",
+  mention: "Да? Напиши, что поправить.",
+} as const;
+
 function buildHelpText(modules: BotModule[]): string {
   const lines: string[] = [
     "Send any message to chat with Claude Code. I'll show a live status while Claude works.\n",
@@ -110,6 +131,7 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
   const sessionStore = new SessionStore(config.workspace, config.sessionNamespace);
   let modules = options.modules ?? [];
   let helpText = buildHelpText(modules);
+  const clientMode = config.clientMode === true;
 
   // Track which conversations currently have a running Claude process. Keys are
   // chat ids for ordinary messages, or a module-supplied string for proactive
@@ -263,8 +285,12 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
         try {
           await ctx.reply(
             canRequest
-              ? `Заявка на доступ отправлена владельцу — подожди подтверждения.\n\nYour ID: ${userId}`
-              : `Sorry, you don't have access to this bot. Ask the owner to add your user ID to the whitelist.\n\nYour ID: ${userId}`
+              ? clientMode
+                ? CLIENT_TEXT.requested
+                : `Заявка на доступ отправлена владельцу — подожди подтверждения.\n\nYour ID: ${userId}`
+              : clientMode
+                ? CLIENT_TEXT.denied
+                : `Sorry, you don't have access to this bot. Ask the owner to add your user ID to the whitelist.\n\nYour ID: ${userId}`
           );
         } catch {
           // Ignore reply failures for non-message updates.
@@ -279,6 +305,10 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
 
   // --- Commands ---
   bot.command("start", async (ctx) => {
+    if (config.greeting || clientMode) {
+      await ctx.reply(config.greeting ?? CLIENT_TEXT.greeting);
+      return;
+    }
     const firstName = ctx.from?.first_name || "there";
     await ctx.reply(
       `Hi ${firstName}! I'm a bridge to Claude Code — an AI that can read, write, and run code in a workspace on the server.\n\nSend any message and I'll pass it to Claude. You'll see a live status while it works.\n\nTry: "What files are in the workspace?"\n\n${helpText}`
@@ -286,7 +316,8 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
   });
 
   bot.command("help", async (ctx) => {
-    await ctx.reply(helpText);
+    // Same reason as /start: the stock help is a list of operator commands.
+    await ctx.reply(config.greeting ?? (clientMode ? CLIENT_TEXT.greeting : helpText));
   });
 
   async function runBeforeClaudeHooks(
@@ -367,7 +398,9 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
     // Concurrency guard: one running Claude process per conversation.
     if (busy.has(convKey)) {
       await ctx.reply(
-        "Still working on the previous message. Send /cancel to stop, or wait for the response."
+        clientMode
+          ? CLIENT_TEXT.busy
+          : "Still working on the previous message. Send /cancel to stop, or wait for the response."
       );
       return;
     }
@@ -397,7 +430,7 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
     // Send placeholder message with the stop button attached.
     let statusMsg;
     try {
-      statusMsg = await ctx.reply("💭 Thinking  ⏱ 0:00", {
+      statusMsg = await ctx.reply(clientMode ? CLIENT_TEXT.thinking : "💭 Thinking  ⏱ 0:00", {
         reply_markup: stopKeyboard,
       });
     } catch {
@@ -413,6 +446,7 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
       chatId,
       messageId: msgId,
       replyMarkup: stopKeyboard,
+      quiet: clientMode,
     });
 
     let job: RunningJob | undefined;
@@ -485,20 +519,39 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
         // A module already handled delivery (e.g. answered with a reaction).
         // Saying anything here would be noise.
       } else if (finalResult.success && finalResult.output) {
-        const parts: string[] = [];
-        const secs = Math.round(finalResult.durationMs / 1000);
-        if (secs > 0) parts.push(`${secs}s`);
-        if (finalResult.costUsd && finalResult.costUsd > 0)
-          parts.push(`$${finalResult.costUsd.toFixed(4)}`);
-        if (config.model) parts.push(config.model);
-        const footer = parts.length > 0 ? parts.join(" · ") : undefined;
+        // The footer is an operator's readout: seconds, dollars spent on this
+        // one message, model id. In client mode it is worse than noise — it
+        // turns every answer into an invoice, so the answer goes out bare.
+        let footer: string | undefined;
+        if (!clientMode) {
+          const parts: string[] = [];
+          const secs = Math.round(finalResult.durationMs / 1000);
+          if (secs > 0) parts.push(`${secs}s`);
+          if (finalResult.costUsd && finalResult.costUsd > 0)
+            parts.push(`$${finalResult.costUsd.toFixed(4)}`);
+          if (config.model) parts.push(config.model);
+          footer = parts.length > 0 ? parts.join(" · ") : undefined;
+        }
         await sendMessage(ctx, finalResult.output, { footer });
       } else if (finalResult.success && !finalResult.output) {
-        await ctx.reply("Claude returned an empty response. Try rephrasing, or /clear to start fresh.");
-      } else if (finalResult.quotaExceeded && finalResult.error) {
+        await ctx.reply(
+          clientMode
+            ? CLIENT_TEXT.empty
+            : "Claude returned an empty response. Try rephrasing, or /clear to start fresh."
+        );
+      } else if (finalResult.quotaExceeded && finalResult.error && !clientMode) {
         // Not a breakage: the subscription window is spent. Say it plainly —
-        // "something went wrong" sends the user debugging a healthy bot.
+        // "something went wrong" sends the user debugging a healthy bot. A
+        // client, though, cannot top up someone else's quota, so client mode
+        // falls through to the neutral line below.
         await ctx.reply(finalResult.error);
+      } else if (clientMode) {
+        // One line for every failure, and the real reason in the journal where
+        // the owner can find it.
+        console.error(
+          `[claude-telegram] run failed (client mode): ${finalResult.error ?? "no error text"}`
+        );
+        await ctx.reply(CLIENT_TEXT.failed);
       } else {
         const safeError = finalResult.error
           ? sanitizeErrorForUser(finalResult.error, config.workspace, 400)
@@ -515,18 +568,23 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
       // Try to update the status message with error
       try {
         const errorText = err instanceof Error ? err.message : "Unknown error";
-        const safeErrorText = sanitizeErrorForUser(
-          errorText,
-          config.workspace,
-          400
-        );
-        await bot.api.editMessageText(
-          chatId,
-          msgId,
-          safeErrorText
-            ? `Something went wrong: ${safeErrorText}\n\nTry again or /clear to start fresh.`
-            : "Something went wrong.\n\nTry again or /clear to start fresh."
-        );
+        if (clientMode) {
+          console.error(`[claude-telegram] dispatch failed (client mode): ${errorText}`);
+          await bot.api.editMessageText(chatId, msgId, CLIENT_TEXT.failed);
+        } else {
+          const safeErrorText = sanitizeErrorForUser(
+            errorText,
+            config.workspace,
+            400
+          );
+          await bot.api.editMessageText(
+            chatId,
+            msgId,
+            safeErrorText
+              ? `Something went wrong: ${safeErrorText}\n\nTry again or /clear to start fresh.`
+              : "Something went wrong.\n\nTry again or /clear to start fresh."
+          );
+        }
       } catch {
         // Give up on status message
       }
@@ -712,7 +770,11 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
     // Both runners hold a conversation for this chat, and the owner means "start
     // over", not "start over on whichever provider is selected right now".
     sessionStore.forget(codexSessionKey(convKey));
-    await ctx.reply("Conversation cleared. Claude won't remember previous messages.");
+    await ctx.reply(
+      clientMode
+        ? CLIENT_TEXT.cleared
+        : "Conversation cleared. Claude won't remember previous messages."
+    );
   });
 
   // Kick off a Claude run without blocking grammy's (sequential) update loop.
@@ -747,7 +809,11 @@ export function createBot(config: BotConfig, options: CreateBotOptions = {}): Bo
     const prompt = stripBotMention(text, ctx.me.username);
     if (!prompt) {
       // Bare mention with no actual question.
-      await ctx.reply("Yes? Mention me with a question, or reply to my message.");
+      await ctx.reply(
+        clientMode
+          ? CLIENT_TEXT.mention
+          : "Yes? Mention me with a question, or reply to my message."
+      );
       return;
     }
     dispatchDetached(ctx, prompt);

@@ -94,6 +94,15 @@ permission_mode: acceptEdits
 #                                       # checked against `whitelist`; the whole
 #                                       # group shares one Claude conversation.
 #
+# --- Optional: handing the bot to a client ---
+# client_mode: true                     # default: false. Drops the cost/duration/model
+#                                       # footer under every answer, drops the list of
+#                                       # tool calls from the live status, and replaces
+#                                       # raw errors with one neutral line (the real
+#                                       # reason goes to the journal).
+# greeting: "Напиши, что поправить."    # replaces the /start and /help text, which
+#                                       # otherwise explains Claude Code and its commands
+#
 # --- Optional: multi-instance ---
 # session_namespace: my-bot               # unique seed for session IDs (required when
 #                                         # multiple bots share the same whitelist user)
